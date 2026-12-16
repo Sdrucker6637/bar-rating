@@ -676,6 +676,23 @@ Propagation: Firestore write → `onSnapshot` on every connected client → `set
 
 ---
 
+## Year in Review ("Last Call")
+
+An annual, story-style retrospective at `/year-in-review`, linked from the masthead and a teaser on the Leaderboard. It is computed live from the shared document. It makes **no Firestore writes** and stores no copies.
+
+- **Name/branding** lives in one file, `src/lib/yearInReview/brand.ts`. Shortlisted alternatives: *The Final Classification*, *The Hangover*, *Closing Tab*, *The Grand Tour*. The route is neutral, so a rename never breaks links.
+- **Calculations** (pure, tested in `yearInReview.test.ts`) live in `src/lib/yearInReview/`:
+  - `stats.ts`: editions, totals, category analysis, histogram, timeline, neighborhoods, map points, photo finish
+  - `awards.ts`, `personality.ts`, `insights.ts`
+  - Scores use the app's own `avgWithFood`/`avgWithoutFood` (honoring the food toggle), and order uses `rankEntries` (Bar Battles included), so standings match the leaderboard. DQ'd bars count as visited but never rank or win.
+- **Dates**: bars have no visit log, so each bar is placed by `createdAt`, then the timestamp embedded in its id (`b<Date.now()>_…`), then `lastUpdated` (AI-enrichment time; an upper bound, flagged approximate and never used for night-level stats). A year gets an edition once it has ≥3 visited bars. An all-time edition appears only when it would differ from the single year.
+- **Presentation** lives in `src/components/yearInReview/`:
+  - `slides.tsx`: the running order. Screens are skipped when their data is missing.
+  - `viz.tsx`: SVG charts.
+  - `YearInReview.tsx`: the deck, with tap/swipe/arrow-key navigation, progress, and replay.
+  - `shareCards.ts`: share PNGs drawn with the Canvas 2D API, shared via the Web Share API or downloaded.
+- **Not computable from stored data**: most-visited bar and repeat visits (one record per bar), price-vs-rating (no price stored), and per-person stats (the "Picked by" feature was removed).
+
 ## Testing
 
 - **No test framework, no test files, no test script.** `package.json` scripts are only `dev`, `build`, `start`, `typecheck`.

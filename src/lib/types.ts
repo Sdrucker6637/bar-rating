@@ -70,6 +70,11 @@ export interface Bar {
    *  "reinstated a bar you'd disqualified" be checked from current state
    *  alone, without needing a change history. */
   wasDisqualified?: boolean;
+  /** ISO timestamp written server-side by /api/gemini each time AI
+   *  enrichment merges details into this bar. Absent on bars that were
+   *  never enriched. Not a creation date — only an upper bound on when the
+   *  bar was logged (the year-in-review uses it as a last-resort date). */
+  lastUpdated?: string;
 }
 
 /** A Google Places result, possibly enriched with Gemini flavor text. */

@@ -6,6 +6,7 @@ import { avgWithFood, avgWithoutFood } from "@/lib/scoring";
 import { battleDecidedBarIds, pendingBattlePairs } from "@/lib/ranking";
 import type { Bar } from "@/lib/types";
 import TabIntro from "./TabIntro";
+import YearInReviewTeaser from "./yearInReview/YearInReviewTeaser";
 import EmptyState from "./EmptyState";
 import BattleModal from "./modals/BattleModal";
 import {
@@ -229,6 +230,7 @@ export default function LeaderboardView() {
 
   return (
     <div>
+      <YearInReviewTeaser />
       <TabIntro
         kicker="General Classification"
         title="Tonight's Rankings"

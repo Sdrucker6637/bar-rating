@@ -297,3 +297,191 @@ body {
 .tda-heatmap-container .leaflet-control-attribution a {
   color: #b7ab95;
 }
+
+/* =====================================================================
+   Year in review ("Last Call") — the annual event's own visual system.
+   Race programme meets closing time: full-bleed Tour jersey colourways
+   (maillot jaune, polka dot, claret lanterne rouge, bottle green, cream
+   programme paper) over the cellar's warm black. Everything is scoped
+   under .yir so nothing here touches the rest of the app.
+   ===================================================================== */
+.yir {
+  -webkit-tap-highlight-color: transparent;
+  touch-action: pan-y;
+}
+.yir-frame {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+}
+@media (min-width: 640px) {
+  .yir-frame {
+    border-radius: 14px;
+    box-shadow: 0 40px 120px rgba(0, 0, 0, 0.7), 0 0 0 1px rgba(255, 240, 210, 0.06);
+  }
+}
+
+/* --- tones --- */
+.yir-tone-nuit {
+  background-color: #12100e;
+  background-image:
+    radial-gradient(90% 55% at 50% 0%, rgba(201, 162, 106, 0.16), rgba(201, 162, 106, 0) 70%),
+    radial-gradient(120% 90% at 50% 110%, rgba(0, 0, 0, 0.6), rgba(0, 0, 0, 0) 60%);
+  color: #f1e8d6;
+}
+.yir-tone-jaune {
+  background-color: #f0c75a;
+  background-image:
+    radial-gradient(80% 60% at 70% 10%, rgba(255, 246, 214, 0.55), rgba(255, 246, 214, 0) 70%),
+    repeating-linear-gradient(115deg, rgba(120, 80, 10, 0.05) 0 2px, transparent 2px 22px);
+  color: #1c140a;
+}
+.yir-tone-pois {
+  background-color: #f4ecdd;
+  background-image: radial-gradient(circle, #c8332c 0 9px, transparent 9.5px);
+  background-size: 46px 46px;
+  background-position: 0 0;
+  color: #1c140a;
+}
+.yir-tone-rouge {
+  background-color: #3d1210;
+  background-image:
+    radial-gradient(70% 50% at 50% 30%, rgba(232, 74, 52, 0.35), rgba(232, 74, 52, 0) 70%),
+    linear-gradient(180deg, #4b1613, #250a09);
+  color: #f7e4df;
+}
+.yir-tone-vert {
+  background-color: #14301f;
+  background-image:
+    radial-gradient(90% 60% at 20% 0%, rgba(141, 184, 154, 0.25), rgba(141, 184, 154, 0) 70%),
+    linear-gradient(180deg, #183a26, #0d2015);
+  color: #ecf3ec;
+}
+.yir-tone-blanc {
+  background-color: #f1e8d6;
+  background-image:
+    radial-gradient(100% 70% at 50% 0%, rgba(255, 255, 255, 0.5), rgba(255, 255, 255, 0) 70%);
+  color: #1c140a;
+}
+.yir-tone-bleu {
+  background-color: #17222c;
+  background-image:
+    radial-gradient(80% 60% at 80% 0%, rgba(147, 174, 194, 0.22), rgba(147, 174, 194, 0) 70%),
+    linear-gradient(180deg, #1c2a36, #0f171e);
+  color: #eaf0f4;
+}
+/* A softened polka panel so text over dots stays legible. */
+.yir-paper {
+  background: rgba(244, 236, 221, 0.94);
+  box-shadow: 0 1px 0 rgba(0, 0, 0, 0.08), 0 18px 40px rgba(60, 20, 10, 0.18);
+}
+
+/* --- type --- */
+.yir-display {
+  font-family: "Fraunces", Georgia, serif;
+  font-variation-settings: "opsz" 144;
+  letter-spacing: -0.035em;
+  line-height: 0.92;
+}
+.yir-cond {
+  font-family: "Barlow Condensed", "Arial Narrow", sans-serif;
+  font-variant-numeric: tabular-nums lining-nums;
+}
+.yir-kicker {
+  font-family: "Barlow Condensed", "Arial Narrow", sans-serif;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.2em;
+  font-size: 0.8rem;
+}
+.yir-outline {
+  color: transparent;
+  -webkit-text-stroke: 1.5px currentColor;
+}
+
+/* --- motion vocabulary --- */
+@keyframes yir-rise {
+  from { opacity: 0; transform: translateY(28px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes yir-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes yir-slam {
+  0% { opacity: 0; transform: scale(1.6); filter: blur(10px); }
+  60% { opacity: 1; transform: scale(0.97); filter: blur(0); }
+  100% { opacity: 1; transform: none; }
+}
+@keyframes yir-pop {
+  0% { opacity: 0; transform: scale(0.4) rotate(-8deg); }
+  70% { opacity: 1; transform: scale(1.08) rotate(1deg); }
+  100% { opacity: 1; transform: none; }
+}
+@keyframes yir-wipe {
+  from { clip-path: inset(0 100% 0 0); }
+  to { clip-path: inset(0 0 0 0); }
+}
+@keyframes yir-wipe-up {
+  from { clip-path: inset(100% 0 0 0); }
+  to { clip-path: inset(0 0 0 0); }
+}
+@keyframes yir-grow-y {
+  from { transform: scaleY(0); }
+  to { transform: scaleY(1); }
+}
+@keyframes yir-grow-x {
+  from { transform: scaleX(0); }
+  to { transform: scaleX(1); }
+}
+@keyframes yir-draw {
+  to { stroke-dashoffset: 0; }
+}
+@keyframes yir-spin-in {
+  from { opacity: 0; transform: rotate(-90deg) scale(0.6); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes yir-sway {
+  0%, 100% { transform: rotate(-4deg); }
+  50% { transform: rotate(4deg); }
+}
+@keyframes yir-glow {
+  0%, 100% { opacity: 0.55; }
+  50% { opacity: 1; }
+}
+@keyframes yir-drift {
+  from { background-position: 0 0; }
+  to { background-position: 46px 46px; }
+}
+@keyframes yir-enter-next {
+  from { opacity: 0; transform: translateX(6%) scale(0.98); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes yir-enter-prev {
+  from { opacity: 0; transform: translateX(-6%) scale(0.98); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes yir-progress {
+  from { transform: scaleX(0); }
+  to { transform: scaleX(1); }
+}
+
+.yir-r { animation: yir-rise 700ms cubic-bezier(0.2, 0.8, 0.2, 1) var(--d, 0ms) both; }
+.yir-f { animation: yir-fade 800ms ease-out var(--d, 0ms) both; }
+.yir-slam { animation: yir-slam 900ms cubic-bezier(0.2, 0.8, 0.2, 1) var(--d, 0ms) both; }
+.yir-pop { animation: yir-pop 700ms cubic-bezier(0.3, 1.4, 0.5, 1) var(--d, 0ms) both; }
+.yir-wipe { animation: yir-wipe 900ms cubic-bezier(0.7, 0, 0.2, 1) var(--d, 0ms) both; }
+.yir-wipe-up { animation: yir-wipe-up 1000ms cubic-bezier(0.7, 0, 0.2, 1) var(--d, 0ms) both; }
+.yir-grow-y { transform-origin: bottom; animation: yir-grow-y 800ms cubic-bezier(0.2, 0.8, 0.2, 1) var(--d, 0ms) both; }
+.yir-grow-x { transform-origin: left; animation: yir-grow-x 900ms cubic-bezier(0.2, 0.8, 0.2, 1) var(--d, 0ms) both; }
+.yir-spin-in { animation: yir-spin-in 1100ms cubic-bezier(0.2, 0.8, 0.2, 1) var(--d, 0ms) both; }
+.yir-draw { animation: yir-draw 2200ms ease-in-out var(--d, 0ms) both; }
+.yir-sway { transform-origin: top center; animation: yir-sway 3.2s ease-in-out infinite; }
+.yir-glow { animation: yir-glow 2.4s ease-in-out infinite; }
+.yir-drift { animation: yir-drift 6s linear infinite; }
+.yir-enter-next { animation: yir-enter-next 520ms cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+.yir-enter-prev { animation: yir-enter-prev 520ms cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+
+@media (prefers-reduced-motion: reduce) {
+  .yir-sway, .yir-glow, .yir-drift { animation: none !important; }
+}

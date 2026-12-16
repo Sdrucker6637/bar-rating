@@ -15,6 +15,7 @@ import WishFormModal from "./modals/WishFormModal";
 import PlacesModal from "./modals/PlacesModal";
 import CrawlModal from "./modals/CrawlModal";
 import AchievementToastStack from "./AchievementToastStack";
+import { YIR_BRAND } from "@/lib/yearInReview/brand";
 
 const TABS: { route: string; label: string; shortLabel?: string; icon: IconName }[] = [
   // shortLabel is the bottom mobile bar only — the desktop segmented nav
@@ -107,6 +108,15 @@ export default function Shell({ children }: { children: React.ReactNode }) {
             >
               How it works
             </button>
+            <span aria-hidden="true" className="text-dim">
+              ·
+            </span>
+            <Link
+              href={YIR_BRAND.route}
+              className="font-cond text-[0.82rem] font-semibold uppercase tracking-[0.12em] text-gold underline decoration-goldDeep decoration-1 underline-offset-[5px] transition-colors hover:text-cream hover:decoration-brass"
+            >
+              ✦ {YIR_BRAND.navLabel}
+            </Link>
           </div>
         </header>
 
