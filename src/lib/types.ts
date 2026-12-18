@@ -93,6 +93,8 @@ export interface PlaceResult {
   types?: string[];
   /** Google Places price level (e.g. "PRICE_LEVEL_MODERATE"). */
   priceLevel?: string;
+  /** Number of Google ratings behind `rating` (Activities Mode only). */
+  userRatingCount?: number | null;
   neighborhood?: string;
   description?: string;
   tags?: string[];

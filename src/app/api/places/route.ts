@@ -5,8 +5,10 @@ import {
   matchActivity,
   otherActivities,
   resolveActivity,
+  confidenceRank,
   type ActivityDef,
   type ActivityMatch,
+  type ReviewSignal,
 } from "../../../lib/activities";
 
 // Vercel serverless function (Node.js runtime). Replaces the old
@@ -331,7 +333,8 @@ interface RawPlace {
   // Activities Mode only (fetched with ACTIVITY_FIELDS):
   editorialSummary?: string;
   liveMusic?: boolean | null;
-  reviews?: Array<{ text?: string; author?: string }>;
+  reviews?: ReviewSignal[];
+  userRatingCount?: number | null;
 }
 
 interface LookupContext {
@@ -361,6 +364,7 @@ interface ShapedPlace {
   rating: number | null;
   types: string[];
   priceLevel: string;
+  userRatingCount?: number | null;
   activityMatch?: ActivityMatch;
   alsoOffers?: ActivityMatch[];
 }
@@ -432,12 +436,22 @@ function filterAndShape(
 // user reviews, liveMusic is a structured flag. These move the request into
 // the "Enterprise + Atmosphere" Text Search SKU, so plain vibe searches never
 // ask for them. generativeSummary is intentionally NOT requested — it is AI.
+// userRatingCount is in the same tier as rating (already requested), so it
+// adds no cost; random discovery uses it to skip thinly-reviewed venues.
 const ACTIVITY_FIELDS = [
   "places.editorialSummary",
   "places.reviews",
   "places.liveMusic",
+  "places.userRatingCount",
 ];
-const ACTIVITY_CACHE_VARIANT = "act1";
+// Bumped from "act1" when review dates + userRatingCount were added, so a
+// cached entry without them (where every review would look undated) is never
+// reused.
+const ACTIVITY_CACHE_VARIANT = "act2";
+// Text Search bills per request, not per result: asking for Google's max
+// page (20) costs the same as 10 and gives matching/random selection twice
+// the candidates.
+const ACTIVITY_PAGE_SIZE = 20;
 
 function activityFieldsOf(p: Record<string, unknown>): Partial<RawPlace> {
   const summary = (p.editorialSummary as { text?: string } | undefined)?.text;
@@ -452,19 +466,24 @@ function activityFieldsOf(p: Record<string, unknown>): Partial<RawPlace> {
           (r.authorAttribution as { displayName?: string } | undefined)
             ?.displayName || "",
         ),
+        publishTime: String(r.publishTime || ""),
+        relativeTime: String(r.relativePublishTimeDescription || ""),
       }))
     : [];
   return {
     editorialSummary: summary ? String(summary) : "",
     liveMusic: typeof p.liveMusic === "boolean" ? p.liveMusic : null,
     reviews,
+    userRatingCount:
+      typeof p.userRatingCount === "number" ? p.userRatingCount : null,
   };
 }
 
 /** Same status + price rules as discovery, venue eligibility widened to the
  *  activity's venue types, then every place is scored against the activity.
- *  Confirmed matches come first (strongest evidence first); unconfirmed ones
- *  keep Google's order and are flagged so the client can label them. Review
+ *  Ordered by confidence (high → medium → low → none), then evidence
+ *  strength, then Google's order; every match carries its confidence so the
+ *  client can label it. Review
  *  text never leaves the server — only the derived match does. */
 function filterActivityPlaces(
   rawPlaces: RawPlace[],
@@ -496,7 +515,8 @@ function filterActivityPlaces(
     })
     .sort(
       (a, b) =>
-        Number(b.match.confirmed) - Number(a.match.confirmed) ||
+        confidenceRank(b.match.confidence) -
+          confidenceRank(a.match.confidence) ||
         b.match.strength - a.match.strength ||
         a.order - b.order,
     );
@@ -514,6 +534,8 @@ function filterActivityPlaces(
     rating: typeof p.rating === "number" ? p.rating : null,
     types: p.types || [],
     priceLevel: p.priceLevel || "",
+    userRatingCount:
+      typeof p.userRatingCount === "number" ? p.userRatingCount : null,
     activityMatch: match,
     alsoOffers: also,
   }));
@@ -526,7 +548,10 @@ async function queryGooglePlaces(
 ): Promise<RawPlace[]> {
   const requestBody: Record<string, unknown> = {
     textQuery,
-    maxResultCount: ctx.maxResultCount,
+    // Activity searches always fetch the full page: it costs the same, and
+    // the raw page is what gets cached for everyone, whatever `limit` the
+    // first caller asked for.
+    maxResultCount: ctx.activity ? ACTIVITY_PAGE_SIZE : ctx.maxResultCount,
     locationBias: {
       circle: {
         center: ctx.center,
@@ -763,7 +788,10 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Missing query" }, { status: 400 });
   }
 
-  const maxResultCount = Math.min(Math.max(Number(limit) || 5, 1), 10);
+  const maxResultCount = Math.min(
+    Math.max(Number(limit) || 5, 1),
+    activity ? ACTIVITY_PAGE_SIZE : 10,
+  );
 
   // Crawl-planning calls search near a specific stop's coordinates instead of
   // the fixed NYC center — when that's provided, fold it into the cache key

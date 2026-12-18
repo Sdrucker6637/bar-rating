@@ -18,10 +18,16 @@ function gPlace(over: Record<string, unknown>) {
   };
 }
 
+const recent = new Date(Date.now() - 60 * 86400000).toISOString();
+const old = new Date(Date.now() - 900 * 86400000).toISOString();
+
 let googleBodies: Array<{ body: Record<string, unknown>; mask: string }> = [];
+
+let firestoreUrls: string[] = [];
 
 function mockGoogle(places: unknown[]) {
   googleBodies = [];
+  firestoreUrls = [];
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string, init?: RequestInit) => {
@@ -31,6 +37,10 @@ function mockGoogle(places: unknown[]) {
           mask: String((init?.headers as Record<string, string>)["X-Goog-FieldMask"]),
         });
         return new Response(JSON.stringify({ places }), { status: 200 });
+      }
+      if (String(url).includes("firestore.googleapis.com")) {
+        firestoreUrls.push(String(url));
+        return new Response("{}", { status: init?.method === "PATCH" ? 200 : 404 });
       }
       throw new Error("unexpected fetch " + url);
     }),
@@ -60,7 +70,10 @@ describe("/api/places — Activities Mode", () => {
     expect(googleBodies[0].body.includedType).toBeUndefined();
     expect(googleBodies[0].mask).toContain("places.reviews");
     expect(googleBodies[0].mask).toContain("places.editorialSummary");
+    expect(googleBodies[0].mask).toContain("places.userRatingCount");
     expect(googleBodies[0].mask).not.toContain("generativeSummary");
+    // Billed per request: ask for Google's full page.
+    expect(googleBodies[0].body.maxResultCount).toBe(20);
   });
 
   it("ranks confirmed matches first, explains them, and never leaks review text wholesale", async () => {
@@ -72,6 +85,8 @@ describe("/api/places — Activities Mode", () => {
           {
             text: { text: "Nice staff. Trivia on Tuesdays at 8pm, very competitive." },
             authorAttribution: { displayName: "Ana" },
+            publishTime: recent,
+            relativePublishTimeDescription: "2 months ago",
           },
         ],
       }),
@@ -84,9 +99,49 @@ describe("/api/places — Activities Mode", () => {
     const top = body[0];
     expect(top.activityMatch.confirmed).toBe(true);
     expect(top.activityMatch.schedule).toBe("Tuesdays · 8pm");
-    expect(top.activityMatch.evidence[0]).toMatchObject({ source: "review", attribution: "Ana" });
+    expect(top.activityMatch).toMatchObject({
+      confidence: "low",
+      format: "recurring",
+      scheduleRecency: "2 months ago",
+    });
+    expect(top.activityMatch.evidence[0]).toMatchObject({
+      source: "review",
+      attribution: "Ana",
+      recency: "2 months ago",
+    });
     expect(top.reviews).toBeUndefined();
     expect(body[1].activityMatch.confirmed).toBe(false);
+  });
+
+  it("does not confirm from stale or 'it ended' reviews, and passes the rating count", async () => {
+    mockGoogle([
+      gPlace({
+        name: "Old Quiz Bar",
+        userRatingCount: 312,
+        reviews: [{ text: { text: "Trivia every Monday!" }, publishTime: old }],
+      }),
+      gPlace({
+        name: "Ex Quiz Bar",
+        reviews: [{ text: { text: "They used to have trivia." }, publishTime: recent }],
+      }),
+    ]);
+    const body = await (await POST(req({ activity: "trivia" }))).json();
+    const byName = Object.fromEntries(body.map((p: { name: string }) => [p.name, p]));
+    expect(byName["Old Quiz Bar"].activityMatch).toMatchObject({ confirmed: false, schedule: null });
+    expect(byName["Old Quiz Bar"].activityMatch.staleNote).toMatch(/too old to count/);
+    expect(byName["Old Quiz Bar"].userRatingCount).toBe(312);
+    expect(byName["Ex Quiz Bar"].activityMatch).toMatchObject({ confirmed: false });
+    expect(byName["Ex Quiz Bar"].activityMatch.warning).toBeTruthy();
+  });
+
+  it("caches activity searches under their own key variant; vibe keys unchanged", async () => {
+    process.env.FIREBASE_PROJECT_ID = "test-project";
+    mockGoogle([gPlace({ name: "Any" })]);
+    await POST(req({ activity: "karaoke" }));
+    expect(firestoreUrls[0]).toMatch(/placesSearchCache\/karaoke-bar-act2-normal-nyc-/);
+    mockGoogle([gPlace({ name: "Any" })]);
+    await POST(req({ query: "karaoke" }));
+    expect(firestoreUrls[0]).toMatch(/placesSearchCache\/karaoke-bar-normal-nyc-[0-9a-f]+$/);
   });
 
   it("keeps dedicated activity venues that aren't typed 'bar'", async () => {

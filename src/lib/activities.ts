@@ -9,20 +9,43 @@
 //   - Google's structured flags     (liveMusic)
 //   - the venue's name              ("Barcade", "Karaoke Boho")
 //   - Google's editorial summary    (human-written by Google, not generative)
-//   - Google review text            (quoted, with the reviewer's name)
+//   - Google review text            (quoted, with the reviewer's name + date)
 //   - the crew's own notes          (typed by a person in this app)
 // Gemini-written descriptions/tags are deliberately NOT evidence — they are
-// flavor text and can be invented. Schedules are only shown when the same
-// sentence that mentions the activity names a day/time; nothing is inferred.
+// flavor text and can be invented.
+//
+// Evidence is graded, not binary (see ActivityConfidence): a Google category
+// is worth more than one review, and a review only counts while it's recent.
+// Mentions that say the activity ended ("used to have trivia", "no more
+// karaoke") count AGAINST a venue, and a one-off private party never proves
+// a recurring event. A schedule is only shown when a current source states a
+// recurrence ("every Tuesday", "Thursdays", "weekly") — a single visit story
+// ("we went on a Tuesday") is never turned into a schedule.
 
 export type ActivityKind = "amenity" | "event";
 
 /** How the activity shows up at a specific venue:
  *  - venue:       the place IS a dedicated venue for it (karaoke bar, comedy club)
  *  - amenity:     a permanent fixture (pool tables, darts, arcade games)
- *  - event:       a scheduled thing (trivia night, paint & sip)
+ *  - recurring:   a repeating event with a stated recurrence ("Trivia Tuesdays")
+ *  - event:       an event the data mentions, recurrence not stated
+ *  - one_time:    only one-off mentions (a private party, a special event)
  *  - unspecified: a custom search where the data doesn't say which */
-export type ActivityFormat = "venue" | "amenity" | "event" | "unspecified";
+export type ActivityFormat =
+  | "venue"
+  | "amenity"
+  | "recurring"
+  | "event"
+  | "one_time"
+  | "unspecified";
+
+/** How much to trust a match:
+ *  - high:   Google's own listing says so (category, live-music flag, venue
+ *            name, editorial summary)
+ *  - medium: corroborated — 2+ recent reviews, or the crew's own notes
+ *  - low:    a single recent review (or one-off / undated mentions only)
+ *  - none:   no current evidence (nothing at all, or only stale reviews) */
+export type ActivityConfidence = "high" | "medium" | "low" | "none";
 
 export type EvidenceSource =
   | "type"
@@ -56,6 +79,8 @@ export interface ActivityEvidence {
   /** Reviewer display name (review evidence only) — Google requires review
    *  text to be attributed. */
   attribution?: string;
+  /** Review evidence only: when it was written, e.g. "3 months ago". */
+  recency?: string;
 }
 
 export interface ActivityMatch {
@@ -63,14 +88,21 @@ export interface ActivityMatch {
   activityId: string | null;
   label: string;
   format: ActivityFormat;
-  /** True when at least one real source backs the activity. */
+  confidence: ActivityConfidence;
+  /** confidence !== "none": some current, real source backs the activity. */
   confirmed: boolean;
-  /** Strongest first; at most MAX_EVIDENCE entries. */
+  /** Strongest first; at most MAX_EVIDENCE entries. Current evidence only. */
   evidence: ActivityEvidence[];
-  /** e.g. "Tuesdays · 8pm" — only when the source text states it. */
+  /** e.g. "Tuesdays · 8pm" — only when a current source states a recurrence. */
   schedule: string | null;
   scheduleSource: EvidenceSource | null;
-  /** Ranking strength (sum of evidence weights). 0 when unconfirmed. */
+  /** Review schedules only: when that review was written. */
+  scheduleRecency: string | null;
+  /** Set when a current source says the activity may have ended. */
+  warning: string | null;
+  /** Set when the only mentions are too old to count. */
+  staleNote: string | null;
+  /** Ranking strength; 0 when confidence is "none". */
   strength: number;
 }
 
@@ -237,14 +269,32 @@ export const CUSTOM_ACTIVITY_MAX_LENGTH = 40;
 const MAX_EVIDENCE = 2;
 const SNIPPET_MAX = 150;
 
-const WEIGHTS: Record<EvidenceSource, number> = {
+/** A review only counts as current evidence for this long. Events churn
+ *  faster than fixtures: a trivia night can end in a season, a pool table
+ *  rarely leaves. */
+export const RECENT_REVIEW_MONTHS: Record<ActivityKind, number> = {
+  event: 12,
+  amenity: 24,
+};
+const MONTH_MS = 30.44 * 24 * 60 * 60 * 1000;
+
+const SOURCE_WEIGHT: Record<EvidenceSource, number> = {
   type: 3,
   structured: 3,
   name: 3,
+  summary: 3,
   notes: 2,
-  summary: 2,
   review: 1,
 };
+const CONFIDENCE_RANK: Record<ActivityConfidence, number> = {
+  high: 3,
+  medium: 2,
+  low: 1,
+  none: 0,
+};
+export function confidenceRank(c: ActivityConfidence): number {
+  return CONFIDENCE_RANK[c];
+}
 
 // ---------- text normalization ----------
 
@@ -284,23 +334,42 @@ const NEGATORS = new Set([
   "arent",
   "lacks",
   "lack",
-  "stopped",
   "discontinued",
   "cancelled",
   "canceled",
 ]);
 
-/** Finds a non-negated mention of any term in an already-normalized string. */
-function findMention(normalized: string, terms: string[]): boolean {
+type Mention = "positive" | "negative";
+
+/** Finds a mention of any term in an already-normalized string and says
+ *  whether it is negated by a word just before it ("no karaoke", "don't
+ *  have trivia"). null when there is no mention at all. */
+function findMentionKind(normalized: string, terms: string[]): Mention | null {
+  let found: Mention | null = null;
   for (const term of terms) {
     const m = termRegex(term).exec(normalized);
     if (!m) continue;
     const before = normalized.slice(0, m.index).split(" ").filter(Boolean).slice(-3);
-    if (before.some((w) => NEGATORS.has(w))) continue;
-    return true;
+    if (!before.some((w) => NEGATORS.has(w))) return "positive";
+    found = "negative";
   }
-  return false;
+  return found;
 }
+
+function findMention(normalized: string, terms: string[]): boolean {
+  return findMentionKind(normalized, terms) === "positive";
+}
+
+/** Sentence-level signs that an activity ENDED — wherever they sit in the
+ *  sentence ("Karaoke is gone now", "they used to have trivia"). Phrased
+ *  narrowly so ordinary visit stories ("stopped by for trivia", "we've gone
+ *  to karaoke twice") don't trip them. Matched on normalized text. */
+const OUTDATED_RE =
+  /\b(used to|no longer|any ?more|no more|got rid of|(is|are|was|its|now) gone|discontinued|(has|have|they) (stopped|ended|cancell?ed)|stopped (doing|having|hosting|running|offering)|took out|taken out|removed|replaced|miss the)\b/;
+
+/** One-off contexts — evidence the venue hosted it once, not that it runs it. */
+const ONE_TIME_RE =
+  /\b(private (\w+ )?(event|party|room)|hosted (our|my)|birthday|bachelorette|bachelor party|booked (the|a|our)|rented|special event|pop ?up|one night only|holiday party|(company|team|work|office) (event|party|outing))\b/;
 
 /** Splits prose into sentences (on . ! ? and newlines) keeping raw text. */
 function sentences(text: string): string[] {
@@ -310,12 +379,32 @@ function sentences(text: string): string[] {
     .filter(Boolean);
 }
 
-/** First sentence in `text` with a non-negated mention, raw (for display). */
-function mentioningSentence(text: string, terms: string[]): string | null {
+type SentenceClass = "positive" | "contra" | "one_time";
+
+/** Classifies one sentence's mention of the activity (null = no mention). */
+function classifySentence(sentence: string, terms: string[]): SentenceClass | null {
+  const n = normalizeText(sentence);
+  const kind = findMentionKind(n, terms);
+  if (!kind) return null;
+  if (kind === "negative" || OUTDATED_RE.test(n)) return "contra";
+  if (ONE_TIME_RE.test(n)) return "one_time";
+  return "positive";
+}
+
+/** First sentence in `text` with a POSITIVE mention, plus whether any
+ *  sentence contradicts it. Raw sentence kept for display. */
+function scanText(
+  text: string,
+  terms: string[],
+): { positive: string | null; contra: boolean } {
+  let positive: string | null = null;
+  let contra = false;
   for (const s of sentences(text)) {
-    if (findMention(normalizeText(s), terms)) return s;
+    const c = classifySentence(s, terms);
+    if (c === "positive" && !positive) positive = s;
+    if (c === "contra") contra = true;
   }
-  return null;
+  return { positive, contra };
 }
 
 /** Trims a sentence to a display-sized snippet. */
@@ -337,11 +426,16 @@ const DAYS = [
   "sunday",
 ];
 
-/** Pulls a day/time out of ONE sentence that already mentions the activity.
- *  Returns null when the sentence states no timing — nothing is guessed. */
+/** Pulls a RECURRING schedule out of one sentence that already mentions the
+ *  activity. A day only counts when the sentence states it repeats —
+ *  plural ("Tuesdays"), "every/each Tuesday", or "Tuesday nights" — and a
+ *  time only counts alongside such a recurrence. "We went on a Tuesday
+ *  around 9pm" is a visit, not a schedule, and returns null. */
 export function extractSchedule(sentence: string): string | null {
   const s = String(sentence || "").toLowerCase();
-  const days = DAYS.filter((d) => new RegExp(`\\b${d}s?\\b`).test(s));
+  const days = DAYS.filter((d) =>
+    new RegExp(`\\b(${d}s\\b|(every|each) (other )?${d}\\b|${d} nights\\b)`).test(s),
+  );
   let when: string | null = null;
   if (days.length > 0) {
     const names = days.map((d) => d[0].toUpperCase() + d.slice(1) + "s");
@@ -351,14 +445,14 @@ export function extractSchedule(sentence: string): string | null {
         : names.slice(0, -1).join(", ") + " & " + names[names.length - 1];
   } else if (/\b(every night|nightly|every evening)\b/.test(s)) {
     when = "Nightly";
-  } else if (/\b(weekly|every week)\b/.test(s)) {
+  } else if (/\b(weekly|every week|each week)\b/.test(s)) {
     when = "Weekly";
-  } else if (/\b(monthly|every month)\b/.test(s)) {
+  } else if (/\b(monthly|every month|each month)\b/.test(s)) {
     when = "Monthly";
   }
+  if (!when) return null;
   const t = /\b(\d{1,2})(?::(\d{2}))?\s?(am|pm)\b/.exec(s);
   const time = t ? `${t[1]}${t[2] ? ":" + t[2] : ""}${t[3]}` : null;
-  if (!when && !time) return null;
   return [when, time].filter(Boolean).join(" · ");
 }
 
@@ -390,6 +484,15 @@ const isCustom = (a: ActivityDef) => !a.id;
 
 // ---------- the matcher ----------
 
+export interface ReviewSignal {
+  text?: string;
+  author?: string;
+  /** RFC 3339 timestamp from Google (review.publishTime). */
+  publishTime?: string;
+  /** Google's own relative label, e.g. "3 months ago". */
+  relativeTime?: string;
+}
+
 /** Everything the matcher may look at. All of it is real data — callers must
  *  not pass AI-generated text here. */
 export interface VenueSignals {
@@ -397,7 +500,7 @@ export interface VenueSignals {
   types?: string[];
   liveMusic?: boolean | null;
   editorialSummary?: string;
-  reviews?: Array<{ text?: string; author?: string }>;
+  reviews?: ReviewSignal[];
   /** Notes the crew typed about a saved bar. */
   notes?: string;
 }
@@ -412,132 +515,209 @@ function typeLabel(t: string): string {
   return TYPE_LABELS[t] || t.replace(/_/g, " ");
 }
 
-/** Scores one venue against one activity, collecting the evidence. */
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+function monthYear(ms: number): string {
+  const d = new Date(ms);
+  return `${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
+}
+
+const DOWNGRADE: Record<ActivityConfidence, ActivityConfidence> = {
+  high: "medium",
+  medium: "low",
+  low: "none",
+  none: "none",
+};
+
+/** Grades one venue against one activity. `now` is injectable for tests. */
 export function matchActivity(
   venue: VenueSignals,
   activity: ActivityDef,
+  now: number = Date.now(),
 ): ActivityMatch {
   const evidence: ActivityEvidence[] = [];
+  const types = venue.types || [];
+  const terms = activity.terms;
+  let listed = false; // Google's own listing says so → high
+  let dedicated = false;
   let schedule: string | null = null;
   let scheduleSource: EvidenceSource | null = null;
-  let dedicated = false;
-  const types = venue.types || [];
+  let scheduleRecency: string | null = null;
+  let warning: string | null = null;
+
+  const takeSchedule = (sentence: string, source: EvidenceSource, recency: string | null) => {
+    if (schedule || activity.kind === "amenity") return;
+    const found = extractSchedule(sentence);
+    if (found) {
+      schedule = found;
+      scheduleSource = source;
+      scheduleRecency = recency;
+    }
+  };
 
   // Google place types
-  const typeHit = types.find((t) => activity.venueTypes.includes(t));
+  const typeHit =
+    types.find((t) => activity.venueTypes.includes(t)) ||
+    (isCustom(activity)
+      ? types.find((t) => findMention(normalizeText(t), [terms[0]]))
+      : undefined);
   if (typeHit) {
-    evidence.push({
-      source: "type",
-      detail: `Google lists it as a ${typeLabel(typeHit)}`,
-    });
-    dedicated = true;
-  } else if (isCustom(activity)) {
-    const n = activity.terms[0];
-    const hit = types.find((t) => findMention(normalizeText(t), [n]));
-    if (hit) {
-      evidence.push({ source: "type", detail: `Google lists it as a ${typeLabel(hit)}` });
-      dedicated = true;
-    }
+    evidence.push({ source: "type", detail: `Google lists it as a ${typeLabel(typeHit)}` });
+    listed = dedicated = true;
   }
 
   // Google structured flags
   if (activity.structured === "liveMusic" && venue.liveMusic === true) {
     evidence.push({ source: "structured", detail: "Google lists live music here" });
+    listed = true;
   }
 
   // Name
-  if (venue.name && findMention(normalizeText(venue.name), activity.terms)) {
-    evidence.push({ source: "name", detail: `It's in the name` });
+  if (venue.name && findMention(normalizeText(venue.name), terms)) {
+    evidence.push({ source: "name", detail: "It's in the name" });
+    listed = true;
     if (activity.kind === "event" && !isCustom(activity)) dedicated = true;
   }
 
-  const takeSchedule = (sentence: string, source: EvidenceSource) => {
-    if (schedule) return;
-    const found = extractSchedule(sentence);
-    if (found) {
-      schedule = found;
-      scheduleSource = source;
-    }
-  };
-
-  // Crew notes (human-written)
-  if (venue.notes) {
-    const s = mentioningSentence(venue.notes, activity.terms);
-    if (s) {
-      evidence.push({ source: "notes", detail: snippet(s) });
-      takeSchedule(s, "notes");
-    }
-  }
-
-  // Google editorial summary
+  // Google editorial summary (undated, but Google-maintained)
   if (venue.editorialSummary) {
-    const s = mentioningSentence(venue.editorialSummary, activity.terms);
-    if (s) {
-      evidence.push({ source: "summary", detail: snippet(s) });
-      takeSchedule(s, "summary");
+    const { positive, contra } = scanText(venue.editorialSummary, terms);
+    if (positive) {
+      evidence.push({ source: "summary", detail: snippet(positive) });
+      listed = true;
+      takeSchedule(positive, "summary", null);
     }
+    if (contra) warning = "Google's summary suggests it may have ended";
   }
 
-  // Reviews: keep the first quotable mention, but scan every mentioning
-  // sentence for a stated schedule.
-  let reviewQuoted = false;
-  let reviewCount = 0;
+  // Crew notes (human-written, undated)
+  let notesHit = false;
+  if (venue.notes) {
+    const { positive, contra } = scanText(venue.notes, terms);
+    if (positive) {
+      evidence.push({ source: "notes", detail: snippet(positive) });
+      notesHit = true;
+      takeSchedule(positive, "notes", null);
+    }
+    if (contra) warning = "Your notes suggest it may have ended";
+  }
+
+  // Reviews — graded by age. Each review counts once, by its strongest
+  // signal: a contradiction beats a positive mention beats a one-off.
+  const windowMs = RECENT_REVIEW_MONTHS[activity.kind] * MONTH_MS;
+  let recentPositive = 0;
+  let undatedPositive = 0;
+  let recentOneTime = 0;
+  let recentContra = false;
+  let newestStale: number | null = null;
+  let quote: ActivityEvidence | null = null;
+  let quoteRank = 0; // 3 recent positive, 2 undated positive, 1 one-off
   for (const r of venue.reviews || []) {
     if (!r || !r.text) continue;
-    let counted = false;
-    for (const s of sentences(r.text)) {
-      if (!findMention(normalizeText(s), activity.terms)) continue;
-      if (!counted) {
-        reviewCount++;
-        counted = true;
+    const t = r.publishTime ? Date.parse(r.publishTime) : NaN;
+    const dated = Number.isFinite(t);
+    const stale = dated && now - t > windowMs;
+    const recency = r.relativeTime || (dated ? monthYear(t) : "date unknown");
+    let firstPositive: string | null = null;
+    let firstOneTime: string | null = null;
+    let contra = false;
+    for (const sen of sentences(r.text)) {
+      const c = classifySentence(sen, terms);
+      if (c === "contra") contra = true;
+      else if (c === "positive" && !firstPositive) firstPositive = sen;
+      else if (c === "one_time" && !firstOneTime) firstOneTime = sen;
+    }
+    if (!contra && !firstPositive && !firstOneTime) continue;
+    if (stale) {
+      // Too old to count either way — but remember it, so the card can say
+      // "last mentioned in 2021" instead of pretending there's nothing.
+      if (!contra && (firstPositive || firstOneTime)) newestStale = Math.max(newestStale ?? 0, t);
+      continue;
+    }
+    if (contra) {
+      recentContra = true; // undated contradictions are treated as current
+      continue;
+    }
+    const mk = (sen: string): ActivityEvidence => ({
+      source: "review",
+      detail: snippet(sen),
+      recency,
+      ...(r.author ? { attribution: r.author } : {}),
+    });
+    if (firstPositive) {
+      if (dated) recentPositive++;
+      else undatedPositive++;
+      const rank = dated ? 3 : 2;
+      if (rank > quoteRank) {
+        quote = mk(firstPositive);
+        quoteRank = rank;
       }
-      if (!reviewQuoted) {
-        evidence.push({
-          source: "review",
-          detail: snippet(s),
-          ...(r.author ? { attribution: r.author } : {}),
-        });
-        reviewQuoted = true;
+      // Undated reviews never set a schedule — we can't say it's current.
+      if (dated) takeSchedule(firstPositive, "review", recency);
+    } else if (firstOneTime) {
+      recentOneTime++;
+      if (quoteRank < 1) {
+        quote = mk(firstOneTime);
+        quoteRank = 1;
       }
-      takeSchedule(s, "review");
     }
   }
+  if (quote) evidence.push(quote);
+  if (recentContra && !warning) warning = "A recent Google review suggests it may have ended";
 
-  evidence.sort((a, b) => WEIGHTS[b.source] - WEIGHTS[a.source]);
-  const strength =
-    evidence.reduce((sum, e) => sum + WEIGHTS[e.source], 0) +
-    Math.max(0, reviewCount - 1) * 0.5;
-  const confirmed = evidence.length > 0;
+  let confidence: ActivityConfidence = listed
+    ? "high"
+    : notesHit || recentPositive >= 2
+      ? "medium"
+      : recentPositive === 1 || undatedPositive > 0 || recentOneTime > 0
+        ? "low"
+        : "none";
+  if (warning) confidence = DOWNGRADE[confidence];
+  const confirmed = confidence !== "none";
 
+  const anyPositive = listed || notesHit || recentPositive + undatedPositive > 0;
   let format: ActivityFormat;
-  if (isCustom(activity)) format = dedicated ? "venue" : schedule ? "event" : "unspecified";
-  else if (activity.kind === "amenity") format = "amenity";
-  else format = dedicated ? "venue" : "event";
+  if (activity.kind === "amenity") format = "amenity";
+  else if (dedicated) format = "venue";
+  else if (schedule) format = "recurring";
+  else if (!anyPositive && recentOneTime > 0) format = "one_time";
+  else format = isCustom(activity) ? "unspecified" : "event";
 
+  evidence.sort((a, b) => SOURCE_WEIGHT[b.source] - SOURCE_WEIGHT[a.source]);
+  const keepSchedule = confirmed && format === "recurring";
   return {
     activityId: activity.id || null,
     label: activity.label,
     format,
+    confidence,
     confirmed,
-    evidence: evidence.slice(0, MAX_EVIDENCE),
-    // A dedicated venue / permanent amenity is "always on" — a stray day
-    // mention would mislead more than help.
-    schedule: confirmed && (format === "event" || format === "unspecified") ? schedule : null,
-    scheduleSource:
-      confirmed && (format === "event" || format === "unspecified") ? scheduleSource : null,
-    strength: confirmed ? strength : 0,
+    evidence: confirmed ? evidence.slice(0, MAX_EVIDENCE) : [],
+    schedule: keepSchedule ? schedule : null,
+    scheduleSource: keepSchedule ? scheduleSource : null,
+    scheduleRecency: keepSchedule ? scheduleRecency : null,
+    warning,
+    staleNote:
+      !confirmed && newestStale !== null
+        ? `Last mentioned in a Google review from ${monthYear(newestStale)} — too old to count`
+        : null,
+    strength: confirmed
+      ? CONFIDENCE_RANK[confidence] * 10 +
+        evidence.reduce((sum, e) => sum + SOURCE_WEIGHT[e.source], 0) +
+        recentPositive * 0.5
+      : 0,
   };
 }
 
-/** Every OTHER catalog activity the venue has real evidence for — shown as
- *  "Also here" so a result explains all of its activities, not just one. */
+/** Every OTHER catalog activity with well-supported (high/medium) evidence —
+ *  shown as "Also here". Single-review mentions are left out on purpose:
+ *  a side note should never be weaker than the card's headline. */
 export function otherActivities(
   venue: VenueSignals,
   excludeId: string | null,
+  now: number = Date.now(),
 ): ActivityMatch[] {
   return ACTIVITIES.filter((a) => a.id !== excludeId)
-    .map((a) => matchActivity(venue, a))
-    .filter((m) => m.confirmed)
+    .map((a) => matchActivity(venue, a, now))
+    .filter((m) => m.confidence === "high" || m.confidence === "medium")
     .sort((a, b) => b.strength - a.strength)
     .slice(0, 3);
 }
@@ -570,9 +750,27 @@ export function formatLabel(m: Pick<ActivityMatch, "format">): string | null {
       return "Dedicated venue";
     case "amenity":
       return "On site";
+    case "recurring":
+      return "Recurring event";
     case "event":
-      return "Scheduled event";
+      return "Event";
+    case "one_time":
+      return "One-off event";
     default:
       return null;
+  }
+}
+
+/** Human label for a match's confidence, used on cards. */
+export function confidenceLabel(m: Pick<ActivityMatch, "confidence">): string {
+  switch (m.confidence) {
+    case "high":
+      return "Confirmed";
+    case "medium":
+      return "Likely";
+    case "low":
+      return "Single mention";
+    default:
+      return "Unconfirmed";
   }
 }

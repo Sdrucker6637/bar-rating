@@ -2,6 +2,7 @@
 
 import type { PlaceResult } from "@/lib/types";
 import {
+  confidenceLabel,
   formatLabel,
   type ActivityEvidence,
   type ActivityMatch,
@@ -30,7 +31,7 @@ function EvidenceLine({ e }: { e: ActivityEvidence }) {
   if (e.source === "review" || e.source === "summary" || e.source === "notes") {
     const who =
       e.source === "review"
-        ? `${e.attribution ? e.attribution + ", " : ""}Google review`
+        ? `${e.attribution ? e.attribution + ", " : ""}Google review${e.recency ? ", " + e.recency : ""}`
         : e.source === "summary"
           ? "Google summary"
           : "your notes";
@@ -49,9 +50,10 @@ function EvidenceLine({ e }: { e: ActivityEvidence }) {
   );
 }
 
-/** Activities Mode: the reason a result is on screen — the activity, whether
- *  it's a dedicated venue / on-site amenity / scheduled event, any stated
- *  schedule, and the real evidence behind it. Unconfirmed matches say so. */
+/** Activities Mode: the reason a result is on screen — the activity, how it
+ *  shows up there (dedicated venue / on site / recurring / one-off), how
+ *  sure we are, any stated schedule, and the real evidence behind it, with
+ *  review dates. Weak, stale, or contradicted matches say so plainly. */
 export function ActivityReason({
   match,
   also,
@@ -59,29 +61,42 @@ export function ActivityReason({
   match: ActivityMatch;
   also?: ActivityMatch[];
 }) {
+  const warningLine = match.warning && (
+    <div className="mt-1 flex items-start gap-1.5 text-[0.8rem] italic leading-snug text-creamSoft">
+      <Icon name="xCircle" size={12} className="mt-[3px] flex-shrink-0 text-red" />
+      {match.warning} — check before you go.
+    </div>
+  );
   if (!match.confirmed) {
     return (
       <div className="mt-3 border-l-2 border-line2 pl-3">
         <div className="font-cond text-[0.92rem] font-semibold uppercase tracking-[0.07em] text-mute">
           {match.label} <span className="text-dim">· Unconfirmed</span>
         </div>
-        <div className="mt-0.5 text-[0.82rem] italic leading-snug text-dim">
-          Google matched the search, but nothing in its listing or reviews
-          mentions {match.label.toLowerCase()}. Check before you go.
-        </div>
+        {warningLine || (
+          <div className="mt-0.5 text-[0.82rem] italic leading-snug text-dim">
+            {match.staleNote
+              ? `${match.staleNote}.`
+              : `Google matched the search, but nothing current in its listing or reviews mentions ${match.label.toLowerCase()}.`}{" "}
+            Check before you go.
+          </div>
+        )}
       </div>
     );
   }
   const kind = formatLabel(match);
+  const strong = match.confidence === "high" || match.confidence === "medium";
   return (
-    <div className="mt-3 border-l-2 border-brass/70 pl-3">
-      <div className="flex flex-wrap items-baseline gap-x-2 font-cond text-[0.95rem] font-semibold uppercase tracking-[0.07em] text-gold">
+    <div
+      className={`mt-3 border-l-2 pl-3 ${strong ? "border-brass/70" : "border-line2"}`}
+    >
+      <div
+        className={`flex flex-wrap items-baseline gap-x-2 font-cond text-[0.95rem] font-semibold uppercase tracking-[0.07em] ${strong ? "text-gold" : "text-mist"}`}
+      >
         {match.label}
-        {kind && (
-          <span className="font-sans text-[0.78rem] font-medium normal-case tracking-normal text-mute">
-            · {kind}
-          </span>
-        )}
+        <span className="font-sans text-[0.78rem] font-medium normal-case tracking-normal text-mute">
+          {kind ? `· ${kind} ` : ""}· {confidenceLabel(match)}
+        </span>
       </div>
       {match.schedule ? (
         <div className="mt-1 flex flex-wrap items-center gap-x-1.5 text-[0.86rem] text-creamSoft">
@@ -90,16 +105,21 @@ export function ActivityReason({
           {match.scheduleSource && (
             <span className="text-[0.78rem] text-dim">
               · per {SOURCE_NAME[match.scheduleSource]}
+              {match.scheduleRecency ? `, ${match.scheduleRecency}` : ""}
             </span>
           )}
         </div>
       ) : (
-        match.format === "event" && (
+        !match.warning &&
+        (match.format === "event" || match.format === "one_time") && (
           <div className="mt-1 text-[0.8rem] italic text-dim">
-            Schedule not listed — check before you go.
+            {match.format === "one_time"
+              ? "Only mentioned as a one-off — may not be a regular thing."
+              : "No regular schedule listed — check before you go."}
           </div>
         )
       )}
+      {warningLine}
       {match.evidence.map((e, i) => (
         <EvidenceLine key={i} e={e} />
       ))}

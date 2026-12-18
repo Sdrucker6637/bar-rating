@@ -2040,6 +2040,10 @@ export function TourProvider({ children }: { children: ReactNode }) {
     );
   }, [bars, seenNames, enrichSearchResult, resetSearchEnrichment]);
 
+  // Activities shown by the previous Random roll — the next roll tries them
+  // last so re-rolling changes the activities, not just the bars.
+  const lastRollActivityIdsRef = useRef<string[]>([]);
+
   // ---- Activities Mode ----
   // Reuses the whole discovery pipeline: same Places route (Baller price
   // filter + Explore radius apply), same results grid, same seen-names
@@ -2063,8 +2067,13 @@ export function TourProvider({ children }: { children: ReactNode }) {
     let results: PlaceResult[];
     if (!def) {
       results = (
-        await fetchRandomActivities(exclude, ballerMode, exploreMode)
+        await fetchRandomActivities(exclude, ballerMode, exploreMode, {
+          avoidActivityIds: lastRollActivityIdsRef.current,
+        })
       ).map((r) => ({ ...r, _origin: "surprise" as const }));
+      lastRollActivityIdsRef.current = results
+        .map((r) => r.activityMatch?.activityId)
+        .filter((id): id is string => !!id);
     } else {
       // A custom phrase that names a catalog activity ("pub quiz") uses the
       // catalog entry, so it shares its query, cache, and evidence terms.
