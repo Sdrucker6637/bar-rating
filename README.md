@@ -204,6 +204,10 @@ Not present (do not assume): Firebase Auth, Firebase Storage, Firebase Hosting, 
 2. **Surprise Us** — picks a random vibe from `SURPRISE_VIBES`, calls Places with `noCache: true`, returns one random fresh result.
 3. **Nearby** — browser geolocation → `/api/places` with the device's center and an 800 m radius → one random result.
 4. All results exclude bars already saved (`seenNames` session set + saved bar names).
+5. **Activities Mode** (third house-rule chip, next to Baller/Explore) — discovers bars by *what you can do there*. Catalog + evidence matcher live in `src/lib/activities.ts`; `/api/places` takes `activity` (catalog id) or `activityText` (custom) and, for those calls only, adds `places.editorialSummary`, `places.reviews`, `places.liveMusic` to the field mask (Enterprise + Atmosphere SKU) and drops `includedType: "bar"` so dedicated karaoke/comedy/arcade venues survive. Each result carries an `activityMatch` (activity, format = dedicated venue / on-site amenity / scheduled event, evidence, schedule) plus `alsoOffers`.
+   - **Random activity** (default): shuffles the catalog, searches 4 activities in parallel (one bounded backfill wave of ≤3 more), keeps one random *confirmed* venue per activity — so each card is a different activity.
+   - **Specific / custom**: one search; confirmed venues first, unconfirmed ones only to fill the row and labeled "Unconfirmed". Custom text that names a catalog activity ("pub quiz") uses that entry. Saved bars matching on name/types/the crew's notes show as "Already on your list".
+   - **Evidence rules**: only Google place types, the `liveMusic` flag, the venue name, Google's editorial summary, review text (quoted with the reviewer's name), and the crew's own notes count. Gemini descriptions/tags never do. A schedule is shown only when the same sentence that mentions the activity states a day/time. Nothing activity-related is persisted.
 
 ### 5. Crawl planning
 

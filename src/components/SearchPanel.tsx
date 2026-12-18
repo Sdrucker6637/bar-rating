@@ -10,6 +10,7 @@ import {
   kickerCls,
 } from "@/lib/ui";
 import Icon from "./Icon";
+import ActivitiesPanel from "./ActivitiesPanel";
 import type { IconName } from "./Icon";
 
 /** A "specials board" row: icon, title, and the house's italic aside. */
@@ -65,6 +66,8 @@ export default function SearchPanel() {
     setBallerMode,
     exploreMode,
     setExploreMode,
+    activitiesMode,
+    setActivitiesMode,
     searching,
     runSearch,
     runRandomSearch,
@@ -162,11 +165,27 @@ export default function SearchPanel() {
           >
             <Icon name="compass" size={14} /> Explore mode
           </button>
+          <button
+            className={`${chipCls} ${activitiesMode ? chipActiveCls : ""}`}
+            aria-pressed={activitiesMode}
+            aria-expanded={activitiesMode}
+            aria-controls="tda-activities"
+            onClick={() => setActivitiesMode(!activitiesMode)}
+          >
+            <Icon name="mic" size={14} /> Activities mode
+          </button>
           <span className="w-full text-[0.8rem] text-dim sm:w-auto">
-            — applies to Find Bars &amp; Surprise Us
+            — Baller &amp; Explore apply to Find Bars, Surprise Us &amp;
+            Activities
           </span>
         </div>
       </div>
+
+      {activitiesMode && (
+        <div id="tda-activities">
+          <ActivitiesPanel />
+        </div>
+      )}
 
       {/* the specials: three other ways to pick tonight's bar */}
       <div className="grid grid-cols-1 border-t border-line sm:grid-cols-3">

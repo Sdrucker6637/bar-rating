@@ -27,7 +27,20 @@ import {
   nextEnrichmentStep,
   shouldQueueBar,
 } from "./enrichment";
-import { fetchPlaces, fetchBarSuggestions, fetchRandomBar } from "./places";
+import {
+  fetchPlaces,
+  fetchBarSuggestions,
+  fetchRandomBar,
+  fetchActivityResults,
+  fetchRandomActivities,
+} from "./places";
+import {
+  ACTIVITIES_BY_ID,
+  matchActivity,
+  resolveActivity,
+  type ActivityDef,
+  type ActivityMatch,
+} from "./activities";
 import { SURPRISE_VIBES } from "./constants";
 import {
   checkCrawlPlanAchievements,
@@ -47,6 +60,17 @@ import type {
 } from "./types";
 
 export type CrawlStop = PlaceResult & { distanceMeters?: number };
+
+/** Activities Mode: "random" (the default) or "specific" (a preset chip or
+ *  custom text). */
+export type ActivityPickMode = "random" | "specific";
+
+/** A saved bar that matches the searched activity on real evidence (the
+ *  crew's own notes, its Google types, or its name). */
+export interface ActivityLedgerMatch {
+  bar: Bar;
+  match: ActivityMatch;
+}
 
 // House rules for the "Fits our group" size: default 6, valid range 1–20.
 // Every read of the stored value (Firestore snapshot, seed) and every write
@@ -150,6 +174,23 @@ interface TourContextValue {
   runSearch: () => Promise<void>;
   runRandomSearch: () => Promise<void>;
   runNearbySearch: () => Promise<void>;
+  // ---- Activities Mode (the third discovery mode) ----
+  activitiesMode: boolean;
+  setActivitiesMode: (b: boolean) => void;
+  activityPickMode: ActivityPickMode;
+  setActivityPickMode: (m: ActivityPickMode) => void;
+  /** Selected preset chip (catalog id), or null. */
+  selectedActivityId: string | null;
+  setSelectedActivityId: (id: string | null) => void;
+  /** Custom activity text; mutually exclusive with selectedActivityId. */
+  customActivity: string;
+  setCustomActivity: (s: string) => void;
+  runActivitySearch: () => Promise<void>;
+  /** Label of the activity behind the current results ("Karaoke", "a mix of
+   *  activities"), or null when the results came from another flow. */
+  activitySearchLabel: string | null;
+  /** Saved bars matching the searched activity (specific/custom only). */
+  activityLedgerMatches: ActivityLedgerMatch[];
   addSuggestionToWishlist: (s: PlaceResult) => void;
   rankSuggestion: (s: PlaceResult) => void;
 
@@ -352,6 +393,19 @@ export function TourProvider({ children }: { children: ReactNode }) {
   const [fitsGroupOnly, setFitsGroupOnly] = useState(false);
   const [ballerMode, setBallerMode] = useState(false);
   const [exploreMode, setExploreMode] = useState(false);
+  const [activitiesMode, setActivitiesMode] = useState(false);
+  const [activityPickMode, setActivityPickMode] =
+    useState<ActivityPickMode>("random");
+  const [selectedActivityId, setSelectedActivityId] = useState<string | null>(
+    null,
+  );
+  const [customActivity, setCustomActivity] = useState("");
+  const [activitySearchLabel, setActivitySearchLabel] = useState<string | null>(
+    null,
+  );
+  const [activityLedgerMatches, setActivityLedgerMatches] = useState<
+    ActivityLedgerMatch[]
+  >([]);
   const [searchResults, setSearchResults] = useState<PlaceResult[]>([]);
   const [searching, setSearching] = useState(false);
   const [searchDone, setSearchDone] = useState(false);
@@ -1231,6 +1285,10 @@ export function TourProvider({ children }: { children: ReactNode }) {
     searchEnrichReservedRef.current.clear();
     setEnrichingNames(new Set());
     setSearchFailedNames(new Set());
+    // Every flow starts here, so a vibe/surprise/nearby search also clears
+    // the Activities-only context of the previous results.
+    setActivitySearchLabel(null);
+    setActivityLedgerMatches([]);
   }, []);
 
   // One enrichment attempt for a search result. On success the description is
@@ -1982,6 +2040,81 @@ export function TourProvider({ children }: { children: ReactNode }) {
     );
   }, [bars, seenNames, enrichSearchResult, resetSearchEnrichment]);
 
+  // ---- Activities Mode ----
+  // Reuses the whole discovery pipeline: same Places route (Baller price
+  // filter + Explore radius apply), same results grid, same seen-names
+  // de-duplication, same Gemini flavor-text enrichment. The only new thing is
+  // the activity evidence the route attaches to each result.
+  const runActivitySearch = useCallback(async () => {
+    let def: ActivityDef | null = null;
+    if (activityPickMode === "specific") {
+      def = selectedActivityId
+        ? ACTIVITIES_BY_ID[selectedActivityId] || null
+        : resolveActivity(customActivity);
+      if (!def) return; // nothing picked yet — the button is disabled anyway
+    }
+    resetSearchEnrichment();
+    setSearchResults([]);
+    setSearching(true);
+    setSearchDone(false);
+    const exclude = [
+      ...new Set<string>([...(bars || []).map((b) => b.name), ...seenNames]),
+    ];
+    let results: PlaceResult[];
+    if (!def) {
+      results = (
+        await fetchRandomActivities(exclude, ballerMode, exploreMode)
+      ).map((r) => ({ ...r, _origin: "surprise" as const }));
+    } else {
+      // A custom phrase that names a catalog activity ("pub quiz") uses the
+      // catalog entry, so it shares its query, cache, and evidence terms.
+      const pick = def.id
+        ? { activity: def.id }
+        : { activityText: customActivity.trim() };
+      results = (
+        await fetchActivityResults(pick, exclude, ballerMode, exploreMode)
+      ).map((r) => ({ ...r, _origin: "search" as const }));
+      // The crew's own bars that match on real evidence — never on the
+      // Gemini-written description/tags.
+      const activityDef = def;
+      const ledger = (bars || [])
+        .filter((b) => !b.disqualified)
+        .map((b) => ({
+          bar: b,
+          match: matchActivity(
+            { name: b.name, types: b.types, notes: b.notes },
+            activityDef,
+          ),
+        }))
+        .filter((x) => x.match.confirmed)
+        .sort(
+          (a, b) =>
+            (avgWithFood(b.bar) ?? -1) - (avgWithFood(a.bar) ?? -1) ||
+            b.match.strength - a.match.strength,
+        )
+        .slice(0, 3);
+      setActivityLedgerMatches(ledger);
+    }
+    setActivitySearchLabel(def ? def.label : "a mix of activities");
+    setSearchResults(results);
+    setSearching(false);
+    setSearchDone(true);
+    if (results.length > 0) {
+      setSeenNames((prev) => new Set([...prev, ...results.map((r) => r.name)]));
+      results.forEach((r) => enrichSearchResult(r));
+    }
+  }, [
+    activityPickMode,
+    selectedActivityId,
+    customActivity,
+    bars,
+    seenNames,
+    ballerMode,
+    exploreMode,
+    enrichSearchResult,
+    resetSearchEnrichment,
+  ]);
+
   const rankSuggestion = useCallback((s: PlaceResult) => {
     setVisitedSuggestion(s);
     setVisitedForm({ ...emptyVisitedForm, name: s.name });
@@ -2287,6 +2420,17 @@ export function TourProvider({ children }: { children: ReactNode }) {
     runSearch,
     runRandomSearch,
     runNearbySearch,
+    activitiesMode,
+    setActivitiesMode,
+    activityPickMode,
+    setActivityPickMode,
+    selectedActivityId,
+    setSelectedActivityId,
+    customActivity,
+    setCustomActivity,
+    runActivitySearch,
+    activitySearchLabel,
+    activityLedgerMatches,
     addSuggestionToWishlist,
     rankSuggestion,
 

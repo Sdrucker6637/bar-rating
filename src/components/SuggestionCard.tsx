@@ -1,6 +1,12 @@
 "use client";
 
 import type { PlaceResult } from "@/lib/types";
+import {
+  formatLabel,
+  type ActivityEvidence,
+  type ActivityMatch,
+  type EvidenceSource,
+} from "@/lib/activities";
 import { displayDescription, priceLevelSymbol } from "@/lib/parse";
 import {
   linkBtnCls,
@@ -10,6 +16,107 @@ import {
   replaceBtnCls,
 } from "@/lib/ui";
 import Icon from "./Icon";
+
+const SOURCE_NAME: Record<EvidenceSource, string> = {
+  type: "Google listing",
+  structured: "Google listing",
+  name: "venue name",
+  summary: "Google's summary",
+  review: "a Google review",
+  notes: "your notes",
+};
+
+function EvidenceLine({ e }: { e: ActivityEvidence }) {
+  if (e.source === "review" || e.source === "summary" || e.source === "notes") {
+    const who =
+      e.source === "review"
+        ? `${e.attribution ? e.attribution + ", " : ""}Google review`
+        : e.source === "summary"
+          ? "Google summary"
+          : "your notes";
+    return (
+      <div className="mt-1 text-[0.84rem] leading-snug text-mist">
+        <span className="font-serif italic">“{e.detail}”</span>{" "}
+        <span className="whitespace-nowrap text-[0.78rem] text-dim">— {who}</span>
+      </div>
+    );
+  }
+  return (
+    <div className="mt-1 flex items-center gap-1.5 text-[0.84rem] leading-snug text-mist">
+      <Icon name="check" size={12} className="flex-shrink-0 text-greenLight" />
+      {e.detail}
+    </div>
+  );
+}
+
+/** Activities Mode: the reason a result is on screen — the activity, whether
+ *  it's a dedicated venue / on-site amenity / scheduled event, any stated
+ *  schedule, and the real evidence behind it. Unconfirmed matches say so. */
+export function ActivityReason({
+  match,
+  also,
+}: {
+  match: ActivityMatch;
+  also?: ActivityMatch[];
+}) {
+  if (!match.confirmed) {
+    return (
+      <div className="mt-3 border-l-2 border-line2 pl-3">
+        <div className="font-cond text-[0.92rem] font-semibold uppercase tracking-[0.07em] text-mute">
+          {match.label} <span className="text-dim">· Unconfirmed</span>
+        </div>
+        <div className="mt-0.5 text-[0.82rem] italic leading-snug text-dim">
+          Google matched the search, but nothing in its listing or reviews
+          mentions {match.label.toLowerCase()}. Check before you go.
+        </div>
+      </div>
+    );
+  }
+  const kind = formatLabel(match);
+  return (
+    <div className="mt-3 border-l-2 border-brass/70 pl-3">
+      <div className="flex flex-wrap items-baseline gap-x-2 font-cond text-[0.95rem] font-semibold uppercase tracking-[0.07em] text-gold">
+        {match.label}
+        {kind && (
+          <span className="font-sans text-[0.78rem] font-medium normal-case tracking-normal text-mute">
+            · {kind}
+          </span>
+        )}
+      </div>
+      {match.schedule ? (
+        <div className="mt-1 flex flex-wrap items-center gap-x-1.5 text-[0.86rem] text-creamSoft">
+          <Icon name="clock" size={12} className="text-gold" />
+          {match.schedule}
+          {match.scheduleSource && (
+            <span className="text-[0.78rem] text-dim">
+              · per {SOURCE_NAME[match.scheduleSource]}
+            </span>
+          )}
+        </div>
+      ) : (
+        match.format === "event" && (
+          <div className="mt-1 text-[0.8rem] italic text-dim">
+            Schedule not listed — check before you go.
+          </div>
+        )
+      )}
+      {match.evidence.map((e, i) => (
+        <EvidenceLine key={i} e={e} />
+      ))}
+      {also && also.length > 0 && (
+        <div className="mt-1.5 text-[0.8rem] text-mute">
+          Also here:{" "}
+          {also
+            .map((m) => {
+              const k = formatLabel(m);
+              return k ? `${m.label} (${k.toLowerCase()})` : m.label;
+            })
+            .join(" · ")}
+        </div>
+      )}
+    </div>
+  );
+}
 
 interface SuggestionCardProps {
   s: PlaceResult;
@@ -71,6 +178,9 @@ export default function SuggestionCard({
             </>
           )}
         </div>
+      )}
+      {s.activityMatch && (
+        <ActivityReason match={s.activityMatch} also={s.alsoOffers} />
       )}
       {s.tags && s.tags.length > 0 ? (
         <div className="mt-2 flex flex-wrap gap-x-2">

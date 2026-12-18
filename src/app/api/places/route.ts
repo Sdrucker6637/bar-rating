@@ -1,4 +1,13 @@
 import { NextResponse } from "next/server";
+import {
+  ACTIVITIES_BY_ID,
+  isEligibleActivityVenue,
+  matchActivity,
+  otherActivities,
+  resolveActivity,
+  type ActivityDef,
+  type ActivityMatch,
+} from "../../../lib/activities";
 
 // Vercel serverless function (Node.js runtime). Replaces the old
 // OpenStreetMap / Nominatim-backed api/search-bar.js.
@@ -187,8 +196,14 @@ function cacheKeyFor(
   textQuery: string,
   exploreMode: boolean,
   centerKey: string | null,
+  variant = "",
 ): string {
-  const normalized = textQuery.trim().toLowerCase().replace(/\s+/g, " ");
+  // `variant` separates result sets fetched with a different field mask
+  // (Activities Mode asks Google for reviews etc.) — "" keeps every existing
+  // key byte-identical.
+  const normalized =
+    textQuery.trim().toLowerCase().replace(/\s+/g, " ") +
+    (variant ? `|${variant}` : "");
   const slug = normalized
     .replace(/[^a-z0-9]+/g, "-")
     .slice(0, 60)
@@ -313,6 +328,10 @@ interface RawPlace {
   priceLevel?: string;
   types?: string[];
   rating?: number | null;
+  // Activities Mode only (fetched with ACTIVITY_FIELDS):
+  editorialSummary?: string;
+  liveMusic?: boolean | null;
+  reviews?: Array<{ text?: string; author?: string }>;
 }
 
 interface LookupContext {
@@ -328,6 +347,8 @@ interface LookupContext {
   center: { latitude: number; longitude: number };
   radius: number;
   centerKey: string | null;
+  /** Set for Activities Mode searches. */
+  activity: ActivityDef | null;
 }
 
 interface ShapedPlace {
@@ -340,6 +361,8 @@ interface ShapedPlace {
   rating: number | null;
   types: string[];
   priceLevel: string;
+  activityMatch?: ActivityMatch;
+  alsoOffers?: ActivityMatch[];
 }
 
 class PlacesApiError extends Error {
@@ -403,6 +426,99 @@ function filterAndShape(
   }));
 }
 
+// ---------- Activities Mode ----------
+// Extra fields requested ONLY for activity searches. They are Google's own
+// data (not generative): editorialSummary is Google-written, reviews are real
+// user reviews, liveMusic is a structured flag. These move the request into
+// the "Enterprise + Atmosphere" Text Search SKU, so plain vibe searches never
+// ask for them. generativeSummary is intentionally NOT requested — it is AI.
+const ACTIVITY_FIELDS = [
+  "places.editorialSummary",
+  "places.reviews",
+  "places.liveMusic",
+];
+const ACTIVITY_CACHE_VARIANT = "act1";
+
+function activityFieldsOf(p: Record<string, unknown>): Partial<RawPlace> {
+  const summary = (p.editorialSummary as { text?: string } | undefined)?.text;
+  const reviews = Array.isArray(p.reviews)
+    ? (p.reviews as Array<Record<string, unknown>>).slice(0, 5).map((r) => ({
+        text: String(
+          (r.originalText as { text?: string } | undefined)?.text ||
+            (r.text as { text?: string } | undefined)?.text ||
+            "",
+        ).slice(0, 1500),
+        author: String(
+          (r.authorAttribution as { displayName?: string } | undefined)
+            ?.displayName || "",
+        ),
+      }))
+    : [];
+  return {
+    editorialSummary: summary ? String(summary) : "",
+    liveMusic: typeof p.liveMusic === "boolean" ? p.liveMusic : null,
+    reviews,
+  };
+}
+
+/** Same status + price rules as discovery, venue eligibility widened to the
+ *  activity's venue types, then every place is scored against the activity.
+ *  Confirmed matches come first (strongest evidence first); unconfirmed ones
+ *  keep Google's order and are flagged so the client can label them. Review
+ *  text never leaves the server — only the derived match does. */
+function filterActivityPlaces(
+  rawPlaces: RawPlace[],
+  ctx: LookupContext,
+  activity: ActivityDef,
+): ShapedPlace[] {
+  const scored = rawPlaces
+    .filter((p) => p.businessStatus === "OPERATIONAL")
+    .filter((p) => isEligibleActivityVenue(p.types, activity))
+    .filter((p) => {
+      if (ctx.ballerMode) return true;
+      const rank = PRICE_LEVEL_RANK[p.priceLevel || ""];
+      return rank === undefined || rank <= 2;
+    })
+    .map((p, order) => {
+      const signals = {
+        name: p.displayName,
+        types: p.types,
+        liveMusic: p.liveMusic,
+        editorialSummary: p.editorialSummary,
+        reviews: p.reviews,
+      };
+      return {
+        p,
+        order,
+        match: matchActivity(signals, activity),
+        also: otherActivities(signals, activity.id || null),
+      };
+    })
+    .sort(
+      (a, b) =>
+        Number(b.match.confirmed) - Number(a.match.confirmed) ||
+        b.match.strength - a.match.strength ||
+        a.order - b.order,
+    );
+  return scored.slice(0, ctx.maxResultCount).map(({ p, match, also }) => ({
+    name: p.displayName || ctx.query,
+    address: p.formattedAddress || "",
+    latitude: p.latitude ?? null,
+    longitude: p.longitude ?? null,
+    placeId: p.placeId || null,
+    mapsLink:
+      p.mapsLink ||
+      (p.placeId
+        ? `https://www.google.com/maps/place/?q=place_id:${p.placeId}`
+        : ""),
+    rating: typeof p.rating === "number" ? p.rating : null,
+    types: p.types || [],
+    priceLevel: p.priceLevel || "",
+    activityMatch: match,
+    alsoOffers: also,
+  }));
+}
+
 // ---------- Google Places request ----------
 async function queryGooglePlaces(
   textQuery: string,
@@ -421,7 +537,9 @@ async function queryGooglePlaces(
   // Exact lookups are NOT constrained to our internal bar types — the
   // requested business may be categorized as cocktail_bar/lounge/restaurant/
   // night_club/etc. Normal discovery searches keep the "bar" type filter.
-  if (!ctx.exactLookup) {
+  // Activities searches drop it too: dedicated karaoke / comedy / arcade
+  // venues aren't typed "bar", and filterActivityPlaces re-checks eligibility.
+  if (!ctx.exactLookup && !ctx.activity) {
     requestBody.includedType = "bar";
   }
 
@@ -442,6 +560,7 @@ async function queryGooglePlaces(
           "places.types",
           "places.googleMapsUri",
           "places.rating",
+          ...(ctx.activity ? ACTIVITY_FIELDS : []),
         ].join(","),
       },
       body: JSON.stringify(requestBody),
@@ -471,6 +590,7 @@ async function queryGooglePlaces(
     priceLevel: String(p.priceLevel || ""),
     types: Array.isArray(p.types) ? (p.types as string[]) : [],
     rating: typeof p.rating === "number" ? p.rating : null,
+    ...(ctx.activity ? activityFieldsOf(p) : {}),
   }));
 }
 
@@ -609,6 +729,8 @@ export async function POST(req: Request) {
     centerLat?: number;
     centerLng?: number;
     radiusMeters?: number;
+    activity?: string;
+    activityText?: string;
   };
   const {
     query,
@@ -621,9 +743,23 @@ export async function POST(req: Request) {
     centerLat,
     centerLng,
     radiusMeters,
+    activity: activityId,
+    activityText,
   } = body;
 
-  if (!query || !String(query).trim()) {
+  // Activities Mode: a catalog id ("karaoke") or free text ("shuffleboard").
+  // The activity supplies its own Google query, so `query` is optional here.
+  const activity: ActivityDef | null =
+    typeof activityId === "string" && ACTIVITIES_BY_ID[activityId]
+      ? ACTIVITIES_BY_ID[activityId]
+      : typeof activityText === "string" && activityText.trim()
+        ? resolveActivity(activityText)
+        : null;
+  if ((activityId || activityText) && !activity) {
+    return NextResponse.json({ error: "Unknown activity" }, { status: 400 });
+  }
+
+  if (!activity && (!query || !String(query).trim())) {
     return NextResponse.json({ error: "Missing query" }, { status: 400 });
   }
 
@@ -653,15 +789,30 @@ export async function POST(req: Request) {
     ballerMode,
     exploreMode,
     exactLookup,
-    query: String(query).trim(),
+    query: activity ? activity.query : String(query).trim(),
     neighborhood,
     address,
     center: effectiveCenter,
     radius: effectiveRadius,
     centerKey,
+    activity,
   };
 
   try {
+    if (activity) {
+      // Activities Mode — one Places query for the activity, shared cache
+      // (under its own variant key, since the field mask differs), then
+      // evidence-based matching. exactLookup is ignored here.
+      const textQuery = [activity.query, neighborhood, address]
+        .filter(Boolean)
+        .join(", ");
+      const cacheDocId = projectId
+        ? cacheKeyFor(textQuery, exploreMode, centerKey, ACTIVITY_CACHE_VARIANT)
+        : null;
+      const { rawPlaces } = await fetchOrCachePlaces(textQuery, ctx, cacheDocId);
+      return NextResponse.json(filterActivityPlaces(rawPlaces, ctx, activity));
+    }
+
     if (exactLookup) {
       // Exact lookup = "I want THIS named business". Bounded fallbacks +
       // ranked matching + cache-never-authoritative; see runExactLookup.

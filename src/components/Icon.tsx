@@ -17,6 +17,15 @@ const GLYPHS: Record<string, ReactNode> = {
       <line x1="21" y1="21" x2="16.2" y2="16.2" />
     </>
   ),
+  // microphone (Activities Mode, Karaoke)
+  mic: (
+    <>
+      <rect x="9" y="2.5" width="6" height="11" rx="3" />
+      <path d="M5.5 11a6.5 6.5 0 0 0 13 0" />
+      <line x1="12" y1="17.5" x2="12" y2="21.5" />
+      <line x1="8.5" y1="21.5" x2="15.5" y2="21.5" />
+    </>
+  ),
   // three-dot die
   dice: (
     <>

@@ -1,3 +1,5 @@
+import type { ActivityMatch } from "./activities";
+
 export type BarStatus = "visited" | "to-try";
 
 /** One global Bar Battle — a pairwise tiebreak decision between two bars that
@@ -104,6 +106,11 @@ export interface PlaceResult {
    *  ("search"), runRandomSearch ("surprise"), runNearbySearch ("nearby"),
    *  and the crawl flow ("crawl"); absent for a manual add. */
   _origin?: BarOrigin;
+  /** Activities Mode only: why this result was recommended — the searched
+   *  activity and the real evidence behind it. Ephemeral; never persisted. */
+  activityMatch?: ActivityMatch;
+  /** Activities Mode only: other catalog activities with real evidence. */
+  alsoOffers?: ActivityMatch[];
 }
 
 /** One permanent, one-time achievement unlock — see src/lib/achievements.ts
