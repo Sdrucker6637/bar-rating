@@ -39,10 +39,17 @@ export type ActivityFormat =
   | "one_time"
   | "unspecified";
 
-/** How much to trust a match:
- *  - high:   Google's own listing says so (category, live-music flag, venue
- *            name, editorial summary)
- *  - medium: corroborated — 2+ recent reviews, or the crew's own notes
+/** How much to trust a match. Sources split into two classes:
+ *  - AUTHORITATIVE: Google's place category ("karaoke", "comedy_club") — a
+ *    classification of what the venue IS, maintained on the listing.
+ *  - DESCRIPTIVE: the live-music attribute, the venue name, Google's
+ *    editorial summary, the crew's notes, and recent reviews — real, but
+ *    each can outlive the thing it describes (a name like "The Pool Room"
+ *    survives the tables; a summary is written once and never dated).
+ *  Grades:
+ *  - high:   an authoritative category, or 2+ independent descriptive
+ *            sources agreeing (e.g. editorial summary + a recent review)
+ *  - medium: one descriptive source on its own, or 2+ recent reviews
  *  - low:    a single recent review (or one-off / undated mentions only)
  *  - none:   no current evidence (nothing at all, or only stale reviews) */
 export type ActivityConfidence = "high" | "medium" | "low" | "none";
@@ -69,6 +76,9 @@ export interface ActivityDef {
   structured?: "liveMusic";
   /** Extra custom-input spellings that should resolve to this activity. */
   aliases: string[];
+  /** How long a review mention stays current, overriding the kind default
+   *  (see RECENT_REVIEW_MONTHS). */
+  reviewWindowMonths?: number;
 }
 
 export interface ActivityEvidence {
@@ -189,6 +199,9 @@ export const ACTIVITIES: ActivityDef[] = [
   },
   {
     id: "darts",
+    // A physical fixture: once installed it rarely goes, so a mention stays
+    // good for three years.
+    reviewWindowMonths: 36,
     label: "Darts",
     kind: "amenity",
     query: "bar with darts",
@@ -198,6 +211,9 @@ export const ACTIVITIES: ActivityDef[] = [
   },
   {
     id: "pool",
+    // A physical fixture: once installed it rarely goes, so a mention stays
+    // good for three years.
+    reviewWindowMonths: 36,
     label: "Pool",
     kind: "amenity",
     query: "bar with pool tables",
@@ -216,6 +232,9 @@ export const ACTIVITIES: ActivityDef[] = [
   },
   {
     id: "arcade",
+    // A physical fixture: once installed it rarely goes, so a mention stays
+    // good for three years.
+    reviewWindowMonths: 36,
     label: "Arcade Games",
     kind: "amenity",
     query: "barcade arcade bar",
@@ -269,20 +288,30 @@ export const CUSTOM_ACTIVITY_MAX_LENGTH = 40;
 const MAX_EVIDENCE = 2;
 const SNIPPET_MAX = 150;
 
-/** A review only counts as current evidence for this long. Events churn
- *  faster than fixtures: a trivia night can end in a season, a pool table
- *  rarely leaves. */
+/** How long a review mention counts as current evidence, by kind. Events
+ *  churn fastest: a trivia night can end in a season. Amenities default to
+ *  two years — a board-game shelf can be cleared out — and physical fixtures
+ *  (pool tables, dartboards, arcade cabinets) extend that per activity via
+ *  ActivityDef.reviewWindowMonths. Custom activities are events (12), the
+ *  conservative choice when we don't know what the thing is. */
 export const RECENT_REVIEW_MONTHS: Record<ActivityKind, number> = {
   event: 12,
   amenity: 24,
 };
+
+/** The review window that applies to one activity. */
+export function reviewWindowMonths(activity: ActivityDef): number {
+  return activity.reviewWindowMonths ?? RECENT_REVIEW_MONTHS[activity.kind];
+}
 const MONTH_MS = 30.44 * 24 * 60 * 60 * 1000;
 
+// Display/ranking order of evidence: the authoritative category first, then
+// descriptive listing data, then reviews.
 const SOURCE_WEIGHT: Record<EvidenceSource, number> = {
   type: 3,
-  structured: 3,
-  name: 3,
-  summary: 3,
+  structured: 2,
+  name: 2,
+  summary: 2,
   notes: 2,
   review: 1,
 };
@@ -537,7 +566,8 @@ export function matchActivity(
   const evidence: ActivityEvidence[] = [];
   const types = venue.types || [];
   const terms = activity.terms;
-  let listed = false; // Google's own listing says so → high
+  let authoritative = false; // Google's place category
+  let descriptive = 0; // independent descriptive sources (see ActivityConfidence)
   let dedicated = false;
   let schedule: string | null = null;
   let scheduleSource: EvidenceSource | null = null;
@@ -562,19 +592,19 @@ export function matchActivity(
       : undefined);
   if (typeHit) {
     evidence.push({ source: "type", detail: `Google lists it as a ${typeLabel(typeHit)}` });
-    listed = dedicated = true;
+    authoritative = dedicated = true;
   }
 
   // Google structured flags
   if (activity.structured === "liveMusic" && venue.liveMusic === true) {
     evidence.push({ source: "structured", detail: "Google lists live music here" });
-    listed = true;
+    descriptive++;
   }
 
   // Name
   if (venue.name && findMention(normalizeText(venue.name), terms)) {
     evidence.push({ source: "name", detail: "It's in the name" });
-    listed = true;
+    descriptive++;
     if (activity.kind === "event" && !isCustom(activity)) dedicated = true;
   }
 
@@ -583,19 +613,18 @@ export function matchActivity(
     const { positive, contra } = scanText(venue.editorialSummary, terms);
     if (positive) {
       evidence.push({ source: "summary", detail: snippet(positive) });
-      listed = true;
+      descriptive++;
       takeSchedule(positive, "summary", null);
     }
     if (contra) warning = "Google's summary suggests it may have ended";
   }
 
   // Crew notes (human-written, undated)
-  let notesHit = false;
   if (venue.notes) {
     const { positive, contra } = scanText(venue.notes, terms);
     if (positive) {
       evidence.push({ source: "notes", detail: snippet(positive) });
-      notesHit = true;
+      descriptive++;
       takeSchedule(positive, "notes", null);
     }
     if (contra) warning = "Your notes suggest it may have ended";
@@ -603,7 +632,7 @@ export function matchActivity(
 
   // Reviews — graded by age. Each review counts once, by its strongest
   // signal: a contradiction beats a positive mention beats a one-off.
-  const windowMs = RECENT_REVIEW_MONTHS[activity.kind] * MONTH_MS;
+  const windowMs = reviewWindowMonths(activity) * MONTH_MS;
   let recentPositive = 0;
   let undatedPositive = 0;
   let recentOneTime = 0;
@@ -664,17 +693,22 @@ export function matchActivity(
   if (quote) evidence.push(quote);
   if (recentContra && !warning) warning = "A recent Google review suggests it may have ended";
 
-  let confidence: ActivityConfidence = listed
-    ? "high"
-    : notesHit || recentPositive >= 2
-      ? "medium"
-      : recentPositive === 1 || undatedPositive > 0 || recentOneTime > 0
-        ? "low"
-        : "none";
+  // Recent, dated reviews act as ONE more independent source, so a summary
+  // or name backed by a current review is corroborated.
+  const sources = descriptive + (recentPositive > 0 ? 1 : 0);
+  let confidence: ActivityConfidence =
+    authoritative || sources >= 2
+      ? "high"
+      : descriptive >= 1 || recentPositive >= 2
+        ? "medium"
+        : recentPositive === 1 || undatedPositive > 0 || recentOneTime > 0
+          ? "low"
+          : "none";
   if (warning) confidence = DOWNGRADE[confidence];
   const confirmed = confidence !== "none";
 
-  const anyPositive = listed || notesHit || recentPositive + undatedPositive > 0;
+  const anyPositive =
+    authoritative || descriptive > 0 || recentPositive + undatedPositive > 0;
   let format: ActivityFormat;
   if (activity.kind === "amenity") format = "amenity";
   else if (dedicated) format = "venue";

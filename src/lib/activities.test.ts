@@ -8,6 +8,7 @@ import {
   matchActivity,
   otherActivities,
   resolveActivity,
+  reviewWindowMonths,
   shuffle,
   type ReviewSignal,
 } from "./activities";
@@ -56,21 +57,66 @@ describe("matchActivity — sources and confidence", () => {
     expect(m.evidence).toEqual([]);
   });
 
-  it("Google's own listing is high confidence: type, flag, name, summary", () => {
+  it("Google's place category is authoritative: high on its own", () => {
     const type = matchActivity({ name: "Boho", types: ["karaoke", "bar"] }, A.karaoke, NOW);
     expect(type).toMatchObject({ confidence: "high", format: "venue" });
+    expect(confidenceLabel(type)).toBe("Confirmed");
     expect(type.evidence[0]).toEqual({ source: "type", detail: "Google lists it as a karaoke venue" });
-    expect(matchActivity({ types: ["bar"], liveMusic: true }, A.live_music, NOW).confidence).toBe("high");
+    const custom = matchActivity({ types: ["bowling_alley", "bar"] }, resolveActivity("bowling")!, NOW);
+    expect(custom.confidence).toBe("high");
+  });
+
+  it("descriptive listing data (flag, name, summary) is medium on its own", () => {
+    expect(matchActivity({ types: ["bar"], liveMusic: true }, A.live_music, NOW).confidence).toBe("medium");
     expect(matchActivity({ types: ["bar"], liveMusic: false }, A.live_music, NOW).confirmed).toBe(false);
-    const name = matchActivity({ name: "Barcade", types: ["bar"] }, A.arcade, NOW);
-    expect(name).toMatchObject({ confidence: "high", format: "amenity" });
+    const name = matchActivity({ name: "Corner Billiards", types: ["bar"] }, A.pool, NOW);
+    expect(name).toMatchObject({ confidence: "medium", format: "amenity" });
     const sum = matchActivity(
       { types: ["bar"], editorialSummary: "Cozy tavern with darts and a jukebox." },
       A.darts,
       NOW,
     );
-    expect(sum.confidence).toBe("high");
-    expect(confidenceLabel(sum)).toBe("Confirmed");
+    expect(sum.confidence).toBe("medium");
+    expect(confidenceLabel(sum)).toBe("Likely");
+  });
+
+  it("two independent descriptive sources corroborate to high", () => {
+    // name + summary
+    expect(
+      matchActivity({ name: "Barcade", types: ["bar"], editorialSummary: "Retro arcade games and craft beer." }, A.arcade, NOW)
+        .confidence,
+    ).toBe("high");
+    // live-music flag + a recent review
+    expect(
+      matchActivity({ types: ["bar"], liveMusic: true, reviews: [rev("Great live band tonight.")] }, A.live_music, NOW)
+        .confidence,
+    ).toBe("high");
+    // summary + an UNDATED review is not corroboration (can't say it's current)
+    expect(
+      matchActivity({ types: ["bar"], editorialSummary: "Pub with darts.", reviews: [{ text: "Darts!" }] }, A.darts, NOW)
+        .confidence,
+    ).toBe("medium");
+    // several recent reviews still count as ONE source alongside a summary…
+    expect(
+      matchActivity(
+        { types: ["bar"], editorialSummary: "Pub with darts.", reviews: [rev("Darts here."), rev("Played darts.")] },
+        A.darts,
+        NOW,
+      ).confidence,
+    ).toBe("high");
+    // …and on their own top out at medium.
+    expect(matchActivity(bar([rev("Darts here."), rev("Played darts."), rev("Darts!")]), A.darts, NOW).confidence).toBe(
+      "medium",
+    );
+  });
+
+  it("evidence is shown category first, then listing data, then reviews", () => {
+    const m = matchActivity(
+      { name: "Karaoke Spot", types: ["bar"], reviews: [rev("Karaoke rocks.")], editorialSummary: "" },
+      A.karaoke,
+      NOW,
+    );
+    expect(m.evidence.map((e) => e.source)).toEqual(["name", "review"]);
   });
 
   it("one recent review is only a single mention (low), two make it likely (medium)", () => {
@@ -121,11 +167,36 @@ describe("matchActivity — recency", () => {
     expect(m.staleNote).toMatch(/^Last mentioned in a Google review from \w{3} 2024/);
   });
 
-  it("amenities get a longer window than events", () => {
-    // 18 months: too old for an event, still current for a pool table.
-    expect(matchActivity(bar([rev("Fun trivia.", 18)]), A.trivia, NOW).confirmed).toBe(false);
-    expect(matchActivity(bar([rev("Two pool tables.", 18)]), A.pool, NOW).confirmed).toBe(true);
-    expect(matchActivity(bar([rev("Two pool tables.", 30)]), A.pool, NOW).confirmed).toBe(false);
+  it("the review window depends on the activity type", () => {
+    expect(reviewWindowMonths(A.trivia)).toBe(12);
+    expect(reviewWindowMonths(A.karaoke)).toBe(12);
+    expect(reviewWindowMonths(A.board_games)).toBe(24);
+    for (const id of ["pool", "darts", "arcade"]) expect(reviewWindowMonths(A[id])).toBe(36);
+    expect(reviewWindowMonths(resolveActivity("shuffleboard")!)).toBe(12); // unknown → conservative
+  });
+
+  it("recurring events expire at 12 months", () => {
+    expect(matchActivity(bar([rev("Trivia every Tuesday.", 11)]), A.trivia, NOW).schedule).toBe("Tuesdays");
+    const old = matchActivity(bar([rev("Trivia every Tuesday.", 13)]), A.trivia, NOW);
+    expect(old).toMatchObject({ confirmed: false, schedule: null });
+  });
+
+  it("board games last 24 months; fixtures (pool, darts, arcade) last 36", () => {
+    expect(matchActivity(bar([rev("Stack of board games.", 20)]), A.board_games, NOW).confirmed).toBe(true);
+    expect(matchActivity(bar([rev("Stack of board games.", 26)]), A.board_games, NOW).confirmed).toBe(false);
+    expect(matchActivity(bar([rev("Two pool tables.", 30)]), A.pool, NOW).confirmed).toBe(true);
+    expect(matchActivity(bar([rev("Dart board in back.", 34)]), A.darts, NOW).confirmed).toBe(true);
+    expect(matchActivity(bar([rev("Old pinball machines.", 40)]), A.arcade, NOW).confirmed).toBe(false);
+  });
+
+  it("a 'removed' review inside a fixture's longer window still warns", () => {
+    const m = matchActivity(
+      bar([rev("Two pool tables."), rev("Sad they removed the pool table.", 30)]),
+      A.pool,
+      NOW,
+    );
+    expect(m.warning).toBeTruthy();
+    expect(m.confidence).toBe("none"); // low → none
   });
 
   it("undated reviews count as a single mention but never set a schedule", () => {

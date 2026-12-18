@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   ACTIVITY_RESULT_COUNT,
-  RANDOM_MIN_RATING_COUNT,
+  minRatingsFor,
+  weightingRating,
   fetchActivityResults,
   fetchRandomActivities,
   isRandomEligible,
@@ -70,15 +71,51 @@ function seeded(seed: number) {
 const everyActivity = (mk: (id: string) => PlaceResult[]) =>
   Object.fromEntries(ACTIVITIES.map((a) => [a.id, mk(a.id)]));
 
-describe("isRandomEligible — the quality floor", () => {
-  it("requires current evidence, no warning, >= 4.0 stars on >= 20 ratings", () => {
-    const m = match("trivia", "high");
-    expect(isRandomEligible(place("a", "trivia"), m)).toBe(true);
-    expect(isRandomEligible(place("a", "trivia", "high", 3.9), m)).toBe(false);
-    expect(isRandomEligible(place("a", "trivia", "high", null), m)).toBe(false); // unrated
-    expect(isRandomEligible(place("a", "trivia", "high", 5, RANDOM_MIN_RATING_COUNT - 1), m)).toBe(false);
-    expect(isRandomEligible(place("a", "trivia"), match("trivia", "none"))).toBe(false);
-    expect(isRandomEligible(place("a", "trivia"), match("trivia", "medium", "may have ended"))).toBe(false);
+describe("isRandomEligible — the adaptive quality floor", () => {
+  const elig = (c: ActivityConfidence, rating: number | null, count: number | null, warning: string | null = null) =>
+    isRandomEligible(place("a", "trivia", c, rating, count), match("trivia", c, warning));
+
+  it("never goes below 4.0 stars, whatever the evidence or rating count", () => {
+    expect(elig("high", 3.9, 5000)).toBe(false);
+    expect(elig("high", null, null)).toBe(false); // unrated
+  });
+
+  it("requires current evidence and no 'may have ended' warning", () => {
+    expect(elig("none", 4.9, 5000)).toBe(false);
+    expect(elig("medium", 4.9, 5000, "may have ended")).toBe(false);
+  });
+
+  it("strong evidence + a high rating needs only a small rating base", () => {
+    // The motivating case: Google categorizes it as the activity, 4.8 on 15.
+    expect(elig("high", 4.8, 15)).toBe(true);
+    expect(elig("high", 4.6, 5)).toBe(true);
+    expect(elig("high", 4.6, 4)).toBe(false);
+    expect(elig("high", 4.2, 10)).toBe(true);
+    expect(elig("high", 4.2, 9)).toBe(false);
+  });
+
+  it("medium evidence needs more; single mentions need the most", () => {
+    expect(elig("medium", 4.8, 10)).toBe(true);
+    expect(elig("medium", 4.8, 9)).toBe(false);
+    expect(elig("medium", 4.1, 20)).toBe(true);
+    expect(elig("medium", 4.1, 19)).toBe(false);
+    expect(elig("low", 4.8, 19)).toBe(false);
+    expect(elig("low", 4.8, 20)).toBe(true);
+  });
+
+  it("table matches the documented thresholds", () => {
+    expect([minRatingsFor("high", 4.5), minRatingsFor("high", 4.4)]).toEqual([5, 10]);
+    expect([minRatingsFor("medium", 4.5), minRatingsFor("medium", 4.4)]).toEqual([10, 20]);
+    expect([minRatingsFor("low", 4.9), minRatingsFor("low", 4.0)]).toEqual([20, 20]);
+    expect(minRatingsFor("none", 5)).toBe(Infinity);
+  });
+
+  it("weights by a sample-adjusted rating, so tiny samples don't dominate", () => {
+    const tiny = weightingRating(place("t", "trivia", "high", 5.0, 6));
+    const big = weightingRating(place("b", "trivia", "high", 4.7, 800));
+    expect(tiny).toBeCloseTo(4.375, 3);
+    expect(big).toBeGreaterThan(tiny);
+    expect(weightingRating(place("u", "trivia", "high", 4.6, null))).toBe(4.6);
   });
 });
 

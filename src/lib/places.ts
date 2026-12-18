@@ -142,13 +142,35 @@ export const ACTIVITY_RESULT_COUNT = 4;
 const ACTIVITY_FETCH_LIMIT = 20;
 
 /** Random discovery's quality floor. A random roll is a recommendation the
- *  user didn't ask for, so it must be a good bar first: at least 4.0 stars
- *  on at least 20 Google ratings (a 5.0 from three friends isn't a signal).
+ *  user didn't ask for, so it must be a good bar first: at least 4.0 stars,
+ *  always. How many ratings that 4.0+ has to rest on adapts to how sure we
+ *  are of the activity and how high the rating is — a niche venue Google
+ *  itself categorizes as a karaoke bar, rated 4.8 on 15 ratings, is a real
+ *  find, while a bar we only know about from one review needs a broader
+ *  rating base. Minimum ratings:
+ *
+ *                      rating >= 4.5   4.0 – 4.4
+ *     high evidence          5             10
+ *     medium evidence       10             20
+ *     low (single mention)  20             20
+ *
  *  An activity with no venue over the bar is skipped and backfilled, rather
  *  than shown with a mediocre venue. Specific searches have no floor — the
  *  user asked for that activity, and the card shows the rating. */
 export const RANDOM_MIN_RATING = 4.0;
-export const RANDOM_MIN_RATING_COUNT = 20;
+const STRONG_RATING = 4.5;
+const MIN_RATINGS: Record<"high" | "medium" | "low", [strong: number, ok: number]> = {
+  high: [5, 10],
+  medium: [10, 20],
+  low: [20, 20],
+};
+
+/** Ratings a venue needs for random discovery, given evidence + rating. */
+export function minRatingsFor(confidence: ActivityMatch["confidence"], rating: number): number {
+  if (confidence === "none") return Infinity;
+  const [strong, ok] = MIN_RATINGS[confidence];
+  return rating >= STRONG_RATING ? strong : ok;
+}
 
 interface Candidate {
   place: PlaceResult;
@@ -161,17 +183,29 @@ export function isRandomEligible(place: PlaceResult, match: ActivityMatch): bool
   if (typeof place.rating !== "number" || place.rating < RANDOM_MIN_RATING) return false;
   if (
     typeof place.userRatingCount === "number" &&
-    place.userRatingCount < RANDOM_MIN_RATING_COUNT
+    place.userRatingCount < minRatingsFor(match.confidence, place.rating)
   )
     return false;
   return true;
 }
 
+/** The rating used for weighting: pulled toward 4.0 by ten "phantom"
+ *  ratings, so a 5.0 on 6 ratings (≈4.4) doesn't outweigh a 4.7 on 800
+ *  (≈4.7) just because its sample is tiny. Unknown counts use the raw
+ *  rating. */
+export function weightingRating(place: PlaceResult): number {
+  const r = place.rating as number;
+  const n = place.userRatingCount;
+  if (typeof n !== "number") return r;
+  return (r * n + RANDOM_MIN_RATING * 10) / (n + 10);
+}
+
 /** Picks one candidate for an activity. Well-supported (high/medium) venues
  *  are always preferred; a single-mention venue is only used when there is
  *  nothing better, and its card says "Single mention". Within the tier the
- *  pick is random but weighted by rating (4.0 → 0.5, 4.8 → 1.3), so better
- *  bars come up more often without the top-rated one winning every time. */
+ *  pick is random but weighted by (sample-adjusted) rating — 4.0 → 0.5,
+ *  4.8 → 1.3 — so better bars come up more often without the top-rated one
+ *  winning every time. */
 function chooseCandidate(
   cands: Candidate[],
   used: Set<string>,
@@ -181,7 +215,7 @@ function chooseCandidate(
   const strong = ok.filter((c) => c.match.confidence === "high" || c.match.confidence === "medium");
   const tier = strong.length > 0 ? strong : ok;
   if (tier.length === 0) return null;
-  const weights = tier.map((c) => Math.max(0.1, (c.place.rating as number) - 3.5));
+  const weights = tier.map((c) => Math.max(0.1, weightingRating(c.place) - 3.5));
   let x = rand() * weights.reduce((a, b) => a + b, 0);
   for (let i = 0; i < tier.length; i++) {
     x -= weights[i];
